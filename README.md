@@ -32,6 +32,14 @@ as `aml-user-key.sig` in their `spsgsb/uboot` repo. The whole user area
     fails on Kioxia parts and silently falls back.
   - On-panel **boot menu** (preset1/preset4 + wheel + back) — fastboot,
     UMS, brightness, charger info, hardware inventory, hwid QR.
+  - **Power-on button combos** — hold while plugging in, and keep
+    holding for 5 seconds; releasing early cancels:
+      - **back + preset1** boots the other A/B slot. Ignored unless that
+        slot's `boot_a`/`boot_b` partition has `/extlinux/extlinux.conf`.
+      - **back + preset2** requests a factory reset by setting
+        `factory_reset=1` in the saved env. The OS has to clear it and
+        wipe its data partition on boot; if it doesn't, u-boot drops the
+        request at the next power-on.
   - On-panel auto-detected modes — when chainloaded via mask-ROM USB the
     device drops straight into fastboot with a clear "FASTBOOT" splash;
     `fastboot reboot bootloader` round-trips back into fastboot via an

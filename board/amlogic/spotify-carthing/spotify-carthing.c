@@ -28,6 +28,8 @@
 #include <linux/string.h>
 #include <vsprintf.h>
 
+#include "ab_slot.h"
+#include "boot_combo.h"
 #include "charger.h"
 
 int meson_get_boot_device(void);
@@ -574,6 +576,8 @@ static void carthing_boot_route(void)
 		return;
 	boot_route_done = true;
 
+	boot_combo_drop_stale_reset();
+
 	boot_source = env_get("boot_source");
 	if (boot_source && !strcmp(boot_source, "usb")) {
 		printf("Boot source: USB (RAM-loaded) — auto-entering fastboot\n");
@@ -604,6 +608,13 @@ static void carthing_boot_route(void)
 		printf("Menu button held — opening bootmenu\n");
 		run_command("bootmenu", 0);
 		return;
+	}
+
+	if (boot_combo_run()) {
+		struct udevice *dev;
+
+		if (!uclass_first_device_err(UCLASS_VIDEO, &dev))
+			carthing_show_splash(dev);
 	}
 }
 
@@ -655,6 +666,52 @@ U_BOOT_CMD(
  * superbird-docs/boot/boot-flow.md.
  */
 #define AB_DEFAULT_TRIES	3
+#define AB_BOOT_CONFIG		"/extlinux/extlinux.conf"
+
+static int ab_select_slot(char slot)
+{
+	char slot_str[2] = { slot, '\0' };
+	char tries_var[16];
+
+	env_set("slot_active", slot_str);
+	snprintf(tries_var, sizeof(tries_var), "slot_%c_tries", slot);
+	env_set_ulong(tries_var, AB_DEFAULT_TRIES);
+	return env_save();
+}
+
+bool carthing_ab_can_swap(void)
+{
+	struct disk_partition info;
+	struct blk_desc *desc;
+	char partname[8], devpart[8];
+	int part;
+
+	desc = blk_get_dev("mmc", 0);
+	if (!desc)
+		return false;
+
+	snprintf(partname, sizeof(partname), "boot_%c",
+		 resolve_slot() == 'a' ? 'b' : 'a');
+	part = part_get_info_by_name(desc, partname, &info);
+	if (part < 1)
+		return false;
+
+	snprintf(devpart, sizeof(devpart), "0:%d", part);
+	return !fs_set_blk_dev("mmc", devpart, FS_TYPE_ANY) &&
+	       fs_exists(AB_BOOT_CONFIG);
+}
+
+int carthing_ab_swap(void)
+{
+	char slot = resolve_slot();
+	char slot_str[2] = { slot, '\0' };
+	int ret;
+
+	ret = ab_select_slot(slot == 'a' ? 'b' : 'a');
+	if (ret)
+		env_set("slot_active", slot_str);
+	return ret;
+}
 
 static int do_ab_boot(struct cmd_tbl *cmdtp, int flag, int argc,
 		      char *const argv[])
@@ -674,12 +731,7 @@ static int do_ab_boot(struct cmd_tbl *cmdtp, int flag, int argc,
 	if (tries <= 0) {
 		printf("AB: slot %c exhausted, failing over to slot %c\n",
 		       slot, other);
-		slot_str[0] = other;
-		slot_str[1] = '\0';
-		env_set("slot_active", slot_str);
-		snprintf(tries_var, sizeof(tries_var), "slot_%c_tries", other);
-		env_set_ulong(tries_var, AB_DEFAULT_TRIES);
-		if (env_save())
+		if (ab_select_slot(other))
 			printf("AB: WARNING: saveenv failed on failover\n");
 		run_command("reset", 0);
 		return 0;	/* not reached */
@@ -703,7 +755,7 @@ static int do_ab_boot(struct cmd_tbl *cmdtp, int flag, int argc,
 	snprintf(cmd, sizeof(cmd),
 		 "part number mmc 0 boot_%c boot_partnum && "
 		 "sysboot mmc 0:${boot_partnum} any ${scriptaddr} "
-		 "/extlinux/extlinux.conf", slot);
+		 AB_BOOT_CONFIG, slot);
 	run_command(cmd, 0);
 
 	/* sysboot only returns on failure; the decrement already persisted. */
